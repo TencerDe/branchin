@@ -1,0 +1,1 @@
+# Makes the settings directory a Python package
