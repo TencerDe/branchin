@@ -3,6 +3,7 @@ import uuid
 from django.db.models.functions import Lower
 from django.contrib.auth.models import AbstractBaseUser, PermissionManager, PermissionsMixin
 from .managers import UserManager
+from django.conf  import settings
 
 # Create your models here.
 
@@ -53,3 +54,45 @@ class User(AbstractBaseUser, PermissionsMixin):
     def __str__(self):
         return self.email
 
+class EmailVerificationToken(models.Model):
+    id = models.UUIDField(
+        primary_key=True,
+        default=uuid.uuid4,
+        editable=False
+    )
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="email_verification_tokens"
+    )
+
+    token_hash = models.CharField(
+        max_length=64,
+        unique=True,
+        db_index=True
+    )
+
+    expires_at = models.DateTimeField()
+
+    used_at = models.DateTimeField(
+        null=True,
+        blank=True
+    )
+
+    created_at = models.DateTimeField(
+        auto_now_add=True
+    )
+
+    class Meta:
+        db_table = "email_verification_tokens"
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(
+                fields=["user", "expires_at"],
+                name="email_token_user_exp_idx"
+            )
+        ]
+
+    def __str__(self):
+        return f"Email verification token for {self.user.email}"
