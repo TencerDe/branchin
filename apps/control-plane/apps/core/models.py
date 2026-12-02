@@ -2,6 +2,7 @@ from django.db import models
 import uuid
 from django.db.models import Q
 from django.conf import settings
+from django.utils import timezone
 
 # Create your models here.
 
@@ -17,7 +18,7 @@ class OutboxEvent(models.Model):
     schema_version = models.PositiveSmallIntegerField(default=1)
     aggregate_type = models.CharField(max_length=100)
     aggregate_id = models.UUIDField()
-    oganization_id = models.UUIDField(
+    organization_id = models.UUIDField(
         null = True,
         blank = True
     )
@@ -50,6 +51,25 @@ class OutboxEvent(models.Model):
 
     created_at = models.DateTimeField(auto_now_add=True)
 
+    claimed_by = models.UUIDField(
+        null = True, 
+        blank = True
+    )
+
+    claim_token = models.UUIDField(
+        null = True,
+        blank = True
+    )
+
+    claimed_until = models.DateTimeField(
+        null = True,
+        blank = True
+    )
+
+    available_at = models.DateTimeField(
+        default = timezone.now
+    )
+
     class Meta:
         db_table = "outbox_events"
         ordering = ['created_at']
@@ -65,8 +85,8 @@ class OutboxEvent(models.Model):
             ),
         ]
 
-        def __str__(self):
-            return f"{self.event_type}  ({self.id})"
+    def __str__(self):
+        return f"{self.event_type}  ({self.id})"
 
 class EmailDelivery(models.Model):
 
