@@ -139,4 +139,25 @@ class EmailDelivery(models.Model):
             return f"Email delivery {self.id} ({self.status})"
 
 
+class ConsumerInbox(models.Model):
+    id = models.UUIDField(
+        primary_key = True,
+        default = uuid.uuid4,
+        editable = False,
+    )
 
+    consumer_name = models.CharField(max_length=100)
+    event_id = models.UUIDField()
+    processed_at = models.DateTimeField(default=timezone.now)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "consumer_inbox"
+        constraints = [
+            models.UniqueConstraint(
+                fields=["consumer_name", "event_id"],
+                name = "unique_consumer_event",
+            ),
+        ]
+    def __str__(self):
+        return f"{self.consumer_name}:{self.event_id}"
