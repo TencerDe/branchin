@@ -70,6 +70,13 @@ class OutboxEvent(models.Model):
         default = timezone.now
     )
 
+    dead_lettered_at = models.DateTimeField(
+        null = True,
+        blank = True,
+        default = None,
+    )
+
+
     class Meta:
         db_table = "outbox_events"
         ordering = ['created_at']

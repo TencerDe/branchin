@@ -27,7 +27,9 @@ def claim_outbox_events(
             .filter(
                 published_at__isnull = True,
                 available_at__lte = now,
+
             )
+            .filter(dead_lettered_at__isnull = True)
             .filter(
                 Q(claimed_until__isnull = True)
                 | Q(claimed_until__lte = now)
@@ -59,3 +61,5 @@ def claim_outbox_events(
         return claimed_events
 
 
+class OutboxClaimLost(Exception):
+    pass
