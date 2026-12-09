@@ -142,8 +142,8 @@ class EmailDelivery(models.Model):
             )
         ]
 
-        def __str__(self):
-            return f"Email delivery {self.id} ({self.status})"
+    def __str__(self):
+        return f"Email delivery {self.id} ({self.status})"
 
 
 class ConsumerInbox(models.Model):

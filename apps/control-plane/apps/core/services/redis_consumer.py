@@ -123,42 +123,70 @@ class EventConsumer:
 
         return results
 
+    
     def recover_pending(
         self,
         *,
         min_idle_ms=60000,
         count=10,
+        max_messages=100,
+        start_id="0-0",
     ):
-        next_id, messages, deleted_ids = (
-            self.stream_consumer.reclaim_pending(
-                consumer_name=self.consumer_name,
-                min_idle_ms=min_idle_ms,
-                count=count,
-            )
-        )
+        if count < 1:
+            raise ValueError("count must be positive")
+
+        if max_messages < 1:
+            raise ValueError("max_messages must be positive")
+
+        next_id = start_id
 
         results = {
             "next_id": next_id,
-            "received": len(messages),
+            "received": 0,
             "processed": 0,
             "duplicates": 0,
             "failed": 0,
-            "deleted": len(deleted_ids),
+            "deleted": 0,
         }
 
-        for message_stream_id, fields in messages:
-            try:
-                result = self.process_message(
-                    message_stream_id,
-                    fields,
+        while True:
+            remaining = max_messages - results["received"]
+
+            if remaining <= 0:
+                break
+
+            batch_count = min(count, remaining)
+
+            next_id, messages, deleted_ids = (
+                self.stream_consumer.reclaim_pending(
+                    consumer_name=self.consumer_name,
+                    min_idle_ms=min_idle_ms,
+                    start_id=next_id,
+                    count=batch_count,
                 )
+            )
 
-                if result["processed"]:
-                    results["processed"] += 1
-                else:
-                    results["duplicates"] += 1
+            results["deleted"] += len(deleted_ids)
+            results["next_id"] = next_id
 
-            except Exception:
-                results["failed"] += 1
+            for message_stream_id, fields in messages:
+                results["received"] += 1
+
+                try:
+                    result = self.process_message(
+                        message_stream_id,
+                        fields,
+                    )
+
+                    if result["processed"]:
+                        results["processed"] += 1
+                    else:
+                        results["duplicates"] += 1
+
+                except Exception:
+                    results["failed"] += 1
+
+            if next_id == "0-0":
+                break
 
         return results

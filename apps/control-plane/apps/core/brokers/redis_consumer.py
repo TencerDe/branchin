@@ -3,11 +3,11 @@ from redis.exceptions import ResponseError
 from django.conf import settings
 
 
-class RedisStreamConsumer:
+class RedisStreamsConsumer:
     def __init__(
             self,
             *,
-            stream_name = "branchin.events",
+            stream_name = "branchin:events",
             group_name = "branchin-workers",
             redis_client = None,
     ):
@@ -48,7 +48,7 @@ class RedisStreamConsumer:
 
         return self.redis.xreadgroup(groupname=self.group_name,
                                      consumername=consumer_name,
-                                     streams ={self.streams_name:">"},
+                                     streams ={self.stream_name:">"},
                                      count=count,
                                      block=block_ms,)
 

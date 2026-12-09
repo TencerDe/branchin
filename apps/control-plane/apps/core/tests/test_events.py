@@ -11,8 +11,7 @@ from apps.core.events.envelope import EventEnvelope
 from apps.core.events.serializer import (
     EventSerializationError,
     serialize_event,
-    deserialize_event,
-)
+    deserialize_event,)
 
 
 class EventEnvelopeTests(SimpleTestCase):
