@@ -84,6 +84,11 @@ class EmailVerificationToken(models.Model):
         auto_now_add=True
     )
 
+    revoked_at = models.DateTimeField(
+        null=True,
+        blank=True
+    )
+
     class Meta:
         db_table = "email_verification_tokens"
         ordering = ["-created_at"]

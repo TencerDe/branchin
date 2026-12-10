@@ -38,12 +38,40 @@ def verify_email_token(raw_token):
     ).hexdigest()
 
     with transaction.atomic():
+
+        # Initial lookup: identify the associated user.
+        try:
+            token_reference = (
+                EmailVerificationToken.objects
+                .only("id", "user_id")
+                .get(token_hash=token_hash)
+            )
+        except EmailVerificationToken.DoesNotExist:
+            raise InvalidVerificationToken(
+                "Invalid or expired verification token."
+            )
+
+        # Consistent locking order: user first, token second.
+        from apps.accounts.models import User
+
+        try:
+            user = User.objects.select_for_update().get(
+                id=token_reference.user_id
+            )
+        except User.DoesNotExist:
+            raise InvalidVerificationToken(
+                "Invalid or expired verification token."
+            )
+
         try:
             verification_token = (
                 EmailVerificationToken.objects
                 .select_for_update()
-                .select_related("user")
-                .get(token_hash=token_hash)
+                .get(
+                    id=token_reference.id,
+                    token_hash=token_hash,
+                    user_id=user.id
+                )
             )
         except EmailVerificationToken.DoesNotExist:
             raise InvalidVerificationToken(
@@ -52,17 +80,14 @@ def verify_email_token(raw_token):
 
         now = timezone.now()
 
-        if verification_token.used_at is not None:
+        if (
+            verification_token.used_at is not None
+            or verification_token.revoked_at is not None
+            or verification_token.expires_at <= now
+        ):
             raise InvalidVerificationToken(
                 "Invalid or expired verification token."
             )
-
-        if verification_token.expires_at <= now:
-            raise InvalidVerificationToken(
-                "Invalid or expired verification token."
-            )
-
-        user = verification_token.user
 
         if not user.is_verified:
             user.is_verified = True
@@ -72,5 +97,4 @@ def verify_email_token(raw_token):
         verification_token.save(update_fields=["used_at"])
 
     return user
-
 
