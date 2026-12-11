@@ -10,11 +10,23 @@ from django.test import TestCase
 from django.utils import timezone
 
 from rest_framework import status
-from rest_framework.test import APITestCase
+from rest_framework.test import APITestCase, APIClient
 
-from apps.accounts.models import EmailVerificationToken
+from apps.accounts.models import EmailVerificationToken, AuthSession, RefreshToken
 from apps.core.encryption import decrypt_email_delivery_data
 from apps.core.models import EmailDelivery, OutboxEvent
+from apps.accounts.services.session_service import (
+    ACCESS_TOKEN_LIFETIME,
+    AuthSessionNotAllowed,
+    InvalidAccessToken,
+    InvalidRefreshToken,
+    RefreshTokenReplayDetected,
+    create_auth_session,
+    generate_access_token,
+    refresh_auth_session,
+    validate_access_token,
+)
+
 
 
 User = get_user_model()
@@ -486,3 +498,535 @@ class EmailResendAPITests(APITestCase):
             ).count(),
             original_event_count,
         )
+
+
+
+class SessionServiceTests(TestCase):
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(
+            email="session@example.com",
+            password="StrongPassword@123",
+            full_name="Session Test User",
+            is_verified=True,
+        )
+
+    def create_session(self):
+        return create_auth_session(user=self.user)
+
+    def test_session_creation(self):
+        result = self.create_session()
+
+        self.assertIsNotNone(result["session"])
+        self.assertTrue(result["access_token"])
+        self.assertTrue(result["refresh_token"])
+
+        self.assertEqual(
+            AuthSession.objects.filter(user=self.user).count(),
+            1,
+        )
+
+        self.assertEqual(
+            RefreshToken.objects.filter(
+                session=result["session"]
+            ).count(),
+            1,
+        )
+
+    def test_refresh_token_is_stored_as_hash(self):
+        result = self.create_session()
+
+        expected_hash = hashlib.sha256(
+            result["refresh_token"].encode("utf-8")
+        ).hexdigest()
+
+        stored_token = RefreshToken.objects.get(
+            session=result["session"]
+        )
+
+        self.assertEqual(stored_token.token_hash, expected_hash)
+        self.assertNotEqual(
+            stored_token.token_hash,
+            result["refresh_token"],
+        )
+
+    def test_unverified_user_cannot_create_session(self):
+        self.user.is_verified = False
+        self.user.save(update_fields=["is_verified"])
+
+        with self.assertRaises(AuthSessionNotAllowed):
+            self.create_session()
+
+    def test_inactive_user_cannot_create_session(self):
+        self.user.is_active = False
+        self.user.save(update_fields=["is_active"])
+
+        with self.assertRaises(AuthSessionNotAllowed):
+            self.create_session()
+
+    def test_valid_access_token(self):
+        result = self.create_session()
+
+        user, session = validate_access_token(
+            raw_token=result["access_token"]
+        )
+
+        self.assertEqual(user, self.user)
+        self.assertEqual(session, result["session"])
+
+    def test_invalid_access_token(self):
+        with self.assertRaises(InvalidAccessToken):
+            validate_access_token(
+                raw_token="invalid-token"
+            )
+
+    def test_expired_access_token(self):
+        result = self.create_session()
+
+        with patch(
+            "apps.accounts.services.session_service.ACCESS_TOKEN_LIFETIME",
+            timedelta(seconds=-1),
+        ):
+            with self.assertRaises(InvalidAccessToken):
+                validate_access_token(
+                    raw_token=result["access_token"]
+                )
+
+    def test_revoked_session_rejects_access_token(self):
+        result = self.create_session()
+
+        session = result["session"]
+        session.revoked_at = timezone.now()
+        session.revoke_reason = "logout"
+        session.save(
+            update_fields=["revoked_at", "revoke_reason"]
+        )
+
+        with self.assertRaises(InvalidAccessToken):
+            validate_access_token(
+                raw_token=result["access_token"]
+            )
+
+    def test_expired_session_rejects_access_token(self):
+        result = self.create_session()
+
+        session = result["session"]
+        session.expires_at = timezone.now() - timedelta(seconds=1)
+        session.save(update_fields=["expires_at"])
+
+        with self.assertRaises(InvalidAccessToken):
+            validate_access_token(
+                raw_token=result["access_token"]
+            )
+
+    def test_valid_refresh_rotates_token(self):
+        initial = self.create_session()
+
+        old_raw_token = initial["refresh_token"]
+
+        result = refresh_auth_session(
+            raw_refresh_token=old_raw_token
+        )
+
+        self.assertTrue(result["access_token"])
+        self.assertTrue(result["refresh_token"])
+
+        old_hash = hashlib.sha256(
+            old_raw_token.encode("utf-8")
+        ).hexdigest()
+
+        old_token = RefreshToken.objects.get(
+            token_hash=old_hash
+        )
+
+        new_hash = hashlib.sha256(
+            result["refresh_token"].encode("utf-8")
+        ).hexdigest()
+
+        new_token = RefreshToken.objects.get(
+            token_hash=new_hash
+        )
+
+        self.assertIsNotNone(old_token.used_at)
+        self.assertEqual(old_token.replaced_by, new_token)
+        self.assertIsNone(new_token.used_at)
+
+    def test_new_refresh_token_can_be_used(self):
+        initial = self.create_session()
+
+        first_rotation = refresh_auth_session(
+            raw_refresh_token=initial["refresh_token"]
+        )
+
+        second_rotation = refresh_auth_session(
+            raw_refresh_token=first_rotation["refresh_token"]
+        )
+
+        self.assertTrue(second_rotation["access_token"])
+        self.assertTrue(second_rotation["refresh_token"])
+
+    def test_reusing_old_refresh_token_revokes_session(self):
+        initial = self.create_session()
+
+        refresh_auth_session(
+            raw_refresh_token=initial["refresh_token"]
+        )
+
+        with self.assertRaises(RefreshTokenReplayDetected):
+            refresh_auth_session(
+                raw_refresh_token=initial["refresh_token"]
+            )
+
+        session = AuthSession.objects.get(
+            pk=initial["session"].pk
+        )
+
+        self.assertIsNotNone(session.revoked_at)
+        self.assertEqual(
+            session.revoke_reason,
+            "refresh_reuse",
+        )
+
+    def test_replay_revokes_remaining_refresh_tokens(self):
+        initial = self.create_session()
+
+        first_rotation = refresh_auth_session(
+            raw_refresh_token=initial["refresh_token"]
+        )
+
+        with self.assertRaises(RefreshTokenReplayDetected):
+            refresh_auth_session(
+                raw_refresh_token=initial["refresh_token"]
+            )
+
+        new_hash = hashlib.sha256(
+            first_rotation["refresh_token"].encode("utf-8")
+        ).hexdigest()
+
+        new_token = RefreshToken.objects.get(
+            token_hash=new_hash
+        )
+
+        self.assertIsNotNone(new_token.revoked_at)
+
+    def test_unknown_refresh_token(self):
+        with self.assertRaises(InvalidRefreshToken):
+            refresh_auth_session(
+                raw_refresh_token="unknown-refresh-token"
+            )
+
+    def test_expired_refresh_token(self):
+        initial = self.create_session()
+
+        token_hash = hashlib.sha256(
+            initial["refresh_token"].encode("utf-8")
+        ).hexdigest()
+
+        token = RefreshToken.objects.get(
+            token_hash=token_hash
+        )
+
+        token.expires_at = timezone.now() - timedelta(seconds=1)
+        token.save(update_fields=["expires_at"])
+
+        with self.assertRaises(InvalidRefreshToken):
+            refresh_auth_session(
+                raw_refresh_token=initial["refresh_token"]
+            )
+
+    def test_revoked_refresh_token(self):
+        initial = self.create_session()
+
+        token_hash = hashlib.sha256(
+            initial["refresh_token"].encode("utf-8")
+        ).hexdigest()
+
+        token = RefreshToken.objects.get(
+            token_hash=token_hash
+        )
+
+        token.revoked_at = timezone.now()
+        token.save(update_fields=["revoked_at"])
+
+        with self.assertRaises(InvalidRefreshToken):
+            refresh_auth_session(
+                raw_refresh_token=initial["refresh_token"]
+            )
+
+    def test_revoked_session_rejects_refresh(self):
+        initial = self.create_session()
+
+        session = initial["session"]
+        session.revoked_at = timezone.now()
+        session.revoke_reason = "logout"
+        session.save(
+            update_fields=["revoked_at", "revoke_reason"]
+        )
+
+        with self.assertRaises(InvalidRefreshToken):
+            refresh_auth_session(
+                raw_refresh_token=initial["refresh_token"]
+            )
+
+    def test_inactive_user_cannot_refresh(self):
+        initial = self.create_session()
+
+        self.user.is_active = False
+        self.user.save(update_fields=["is_active"])
+
+        with self.assertRaises(InvalidRefreshToken):
+            refresh_auth_session(
+                raw_refresh_token=initial["refresh_token"]
+            )
+
+    def test_unverified_user_cannot_refresh(self):
+        initial = self.create_session()
+
+        self.user.is_verified = False
+        self.user.save(update_fields=["is_verified"])
+
+        with self.assertRaises(InvalidRefreshToken):
+            refresh_auth_session(
+                raw_refresh_token=initial["refresh_token"]
+            )
+
+
+class LoginAPITests(APITestCase):
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(
+            email="login@example.com",
+            password="StrongPassword@123",
+            full_name="Login Test User",
+            is_verified=True,
+        )
+
+        self.url = "/auth/login"
+
+    def test_successful_login(self):
+        response = self.client.post(
+            self.url,
+            {
+                "email": "login@example.com",
+                "password": "StrongPassword@123",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("access_token", response.data)
+        self.assertEqual(response.data["token_type"], "Bearer")
+        self.assertIn("user", response.data)
+
+        self.assertIn("branchin_refresh", response.cookies)
+
+        cookie = response.cookies["branchin_refresh"]
+        self.assertTrue(cookie["httponly"])
+
+    def test_invalid_password(self):
+        response = self.client.post(
+            self.url,
+            {
+                "email": "login@example.com",
+                "password": "WrongPassword@123",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_unknown_email(self):
+        response = self.client.post(
+            self.url,
+            {
+                "email": "unknown@example.com",
+                "password": "StrongPassword@123",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_unverified_user_cannot_login(self):
+        self.user.is_verified = False
+        self.user.save(update_fields=["is_verified"])
+
+        response = self.client.post(
+            self.url,
+            {
+                "email": "login@example.com",
+                "password": "StrongPassword@123",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_inactive_user_cannot_login(self):
+        self.user.is_active = False
+        self.user.save(update_fields=["is_active"])
+
+        response = self.client.post(
+            self.url,
+            {
+                "email": "login@example.com",
+                "password": "StrongPassword@123",
+            },
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_missing_password(self):
+        response = self.client.post(
+            self.url,
+            {"email": "login@example.com"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 400)
+
+    def test_login_creates_session(self):
+        self.client.post(
+            self.url,
+            {
+                "email": "login@example.com",
+                "password": "StrongPassword@123",
+            },
+            format="json",
+        )
+
+        self.assertEqual(
+            AuthSession.objects.filter(user=self.user).count(),
+            1,
+        )
+
+        self.assertEqual(
+            RefreshToken.objects.filter(
+                session__user=self.user
+            ).count(),
+            1,
+        )
+
+    def test_refresh_token_not_returned_in_json(self):
+        response = self.client.post(
+            self.url,
+            {
+                "email": "login@example.com",
+                "password": "StrongPassword@123",
+            },
+            format="json",
+        )
+
+        self.assertNotIn("refresh_token", response.data)
+
+
+class RefreshTokenAPITests(APITestCase):
+
+    def setUp(self):
+        self.user = get_user_model().objects.create_user(
+            email="refresh@example.com",
+            password="StrongPassword@123",
+            full_name="Refresh Test User",
+            is_verified=True,
+        )
+
+        self.session_data = create_auth_session(
+            user=self.user
+        )
+
+        self.client.cookies["branchin_refresh"] = (
+            self.session_data["refresh_token"]
+        )
+
+    def test_successful_refresh(self):
+        response = self.client.post(
+            "/auth/refresh",
+            {},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("access_token", response.data)
+        self.assertIn("branchin_refresh", response.cookies)
+        self.assertNotIn("refresh_token", response.data)
+
+    def test_missing_refresh_cookie(self):
+        self.client.cookies.pop("branchin_refresh", None)
+
+        response = self.client.post(
+            "/auth/refresh",
+            {},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_refresh_rotates_old_token(self):
+        old_token = self.session_data["refresh_token"]
+
+        response = self.client.post(
+            "/auth/refresh",
+            {},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 200)
+
+        old_hash = hashlib.sha256(
+            old_token.encode("utf-8")
+        ).hexdigest()
+
+        old_record = RefreshToken.objects.get(
+            token_hash=old_hash
+        )
+
+        self.assertIsNotNone(old_record.used_at)
+
+    def test_reused_token_returns_401(self):
+        self.client.post(
+            "/auth/refresh",
+            {},
+            format="json",
+        )
+
+        # Simulate replay using the original cookie.
+        self.client.cookies["branchin_refresh"] = (
+            self.session_data["refresh_token"]
+        )
+
+        response = self.client.post(
+            "/auth/refresh",
+            {},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 401)
+
+        self.session_data["session"].refresh_from_db()
+
+        self.assertIsNotNone(
+            self.session_data["session"].revoked_at
+        )
+
+    def test_invalid_refresh_token(self):
+        self.client.cookies["branchin_refresh"] = (
+            "invalid-token"
+        )
+
+        response = self.client.post(
+            "/auth/refresh",
+            {},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, 401)
+
+    def test_refresh_token_not_returned_in_json(self):
+        response = self.client.post(
+            "/auth/refresh",
+            {},
+            format="json",
+        )
+
+        self.assertNotIn("refresh_token", response.data)

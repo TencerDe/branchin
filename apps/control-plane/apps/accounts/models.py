@@ -153,3 +153,129 @@ class PasswordResetToken(models.Model):
         return f"Password reset token for {self.user.email}"
 
 
+class AuthSession(models.Model):
+
+    class RevokeReason(models.TextChoices):
+        LOGOUT = "logout", "Logout"
+        LOGOUT_ALL = "logout_all", "Logout all"
+        PASSWORD_RESET = "password_reset", "Password reset"
+        REFRESH_REUSE = "refresh_reuse", "Refresh token reuse"
+        ADMIN = "admin", "Administrator revocation"
+
+    id = models.UUIDField(
+        primary_key=True,
+        default=uuid.uuid4,
+        editable=False,
+    )
+
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="auth_sessions",
+    )
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    last_used_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    expires_at = models.DateTimeField()
+
+    revoked_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    revoke_reason = models.CharField(
+        max_length=30,
+        choices=RevokeReason.choices,
+        null=True,
+        blank=True,
+    )
+
+    user_agent = models.CharField(
+        max_length=512,
+        null=True,
+        blank=True,
+    )
+
+    ip_address = models.GenericIPAddressField(
+        null=True,
+        blank=True,
+    )
+
+    class Meta:
+        db_table = "auth_sessions"
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(
+                fields=["user", "created_at"],
+                name="auth_session_user_idx",
+            ),
+            models.Index(
+                fields=["user", "revoked_at"],
+                name="auth_session_active_idx",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Session {self.id} ({self.user.email})"
+
+
+class RefreshToken(models.Model):
+
+    id = models.UUIDField(
+        primary_key=True,
+        default=uuid.uuid4,
+        editable=False,
+    )
+
+    session = models.ForeignKey(
+        AuthSession,
+        on_delete=models.CASCADE,
+        related_name="refresh_tokens",
+    )
+
+    token_hash = models.CharField(
+        max_length=64,
+        unique=True,
+    )
+
+    expires_at = models.DateTimeField()
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    used_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    revoked_at = models.DateTimeField(
+        null=True,
+        blank=True,
+    )
+
+    replaced_by = models.OneToOneField(
+        "self",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="replaced_token",
+    )
+
+    class Meta:
+        db_table = "refresh_tokens"
+        ordering = ["-created_at"]
+        indexes = [
+            models.Index(
+                fields=["session", "expires_at"],
+                name="refresh_session_exp_idx",
+            ),
+        ]
+
+    def __str__(self):
+        return f"Refresh token for session {self.session_id}"
+
+

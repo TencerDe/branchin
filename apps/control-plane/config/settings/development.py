@@ -16,3 +16,6 @@ DATABASES = {
         "PORT": os.environ.get("DB_PORT", "5432"),
     }
 }
+
+REFRESH_COOKIE_SECURE = False
+REFRESH_COOKIE_SAMESITE = "Lax"
