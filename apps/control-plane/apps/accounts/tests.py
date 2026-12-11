@@ -1030,3 +1030,133 @@ class RefreshTokenAPITests(APITestCase):
         )
 
         self.assertNotIn("refresh_token", response.data)
+
+
+class LogoutAllAPITests(TestCase):
+
+    def setUp(self):
+        self.user = User.objects.create_user(
+            email="logoutall@example.com",
+            password="TestPassword123!",
+            is_verified=True,
+        )
+
+        session_data_1 = create_auth_session(user=self.user)
+        session_data_2 = create_auth_session(user=self.user)
+
+        self.session1 = session_data_1["session"]
+        self.access1 = session_data_1["access_token"]
+        self.refresh1 = session_data_1["refresh_token"]
+
+        self.session2 = session_data_2["session"]
+        self.access2 = session_data_2["access_token"]
+        self.refresh2 = session_data_2["refresh_token"]
+
+        self.client = APIClient()
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f"Bearer {self.access1}"
+        )
+        self.client.cookies["branchin_refresh"] = self.refresh1
+
+    def test_logout_all_revokes_every_session(self):
+        response = self.client.post("/auth/logout-all")
+
+        self.assertEqual(response.status_code, 204)
+
+        self.session1.refresh_from_db()
+        self.session2.refresh_from_db()
+
+        self.assertIsNotNone(self.session1.revoked_at)
+        self.assertIsNotNone(self.session2.revoked_at)
+
+        self.assertEqual(
+            self.session1.revoke_reason,
+            "logout_all",
+        )
+        self.assertEqual(
+            self.session2.revoke_reason,
+            "logout_all",
+        )
+
+    def test_logout_all_revokes_all_refresh_tokens(self):
+        self.client.post("/auth/logout-all")
+
+        self.assertFalse(
+            self.session1.refresh_tokens.filter(
+                revoked_at__isnull=True
+            ).exists()
+        )
+
+        self.assertFalse(
+            self.session2.refresh_tokens.filter(
+                revoked_at__isnull=True
+            ).exists()
+        )
+
+    def test_logout_all_does_not_affect_other_users(self):
+        other_user = User.objects.create_user(
+            email="another@example.com",
+            password="TestPassword123!",
+            is_verified=True,
+        )
+
+        other_session_data = create_auth_session(
+            user=other_user
+        )
+        other_session = other_session_data["session"]
+
+        self.client.post("/auth/logout-all")
+
+        other_session.refresh_from_db()
+
+        self.assertIsNone(other_session.revoked_at)
+
+    def test_logout_all_requires_authentication(self):
+        client = APIClient()
+
+        response = client.post("/auth/logout-all")
+
+        self.assertEqual(response.status_code, 401)
+
+
+class CurrentUserAPITests(TestCase):
+
+    def setUp(self):
+        self.user = User.objects.create_user(
+            email="me@example.com",
+            password="TestPassword123!",
+            is_verified=True,
+        )
+
+        session_data = create_auth_session(user=self.user)
+
+        self.session = session_data["session"]
+        self.access_token = session_data["access_token"]
+
+        self.client = APIClient()
+        self.client.credentials(
+            HTTP_AUTHORIZATION=f"Bearer {self.access_token}"
+        )
+
+    def test_authenticated_user_can_get_profile(self):
+        response = self.client.get("/auth/me")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            response.data["email"],
+            self.user.email,
+        )
+        self.assertEqual(
+            response.data["full_name"],
+            self.user.full_name,
+        )
+
+    def test_unauthenticated_user_cannot_get_profile(self):
+        client = APIClient()
+
+        response = client.get("/auth/me")
+
+        self.assertEqual(response.status_code, 401)
+
+
+        

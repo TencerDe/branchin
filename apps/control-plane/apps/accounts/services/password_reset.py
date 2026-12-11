@@ -9,7 +9,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.accounts.models import PasswordResetToken, User
-
+from apps.accounts.models import AuthSession, RefreshToken
 
 PASSWORD_RESET_TOKEN_EXPIRY_MINUTES = 15
 
@@ -40,6 +40,33 @@ class InvalidPasswordResetToken(Exception):
 
 @transaction.atomic
 def reset_user_password(*, raw_token, new_password):
+    now = timezone.now()
+
+    sessions = list(
+        AuthSession.objects.select_for_update()
+        .filter(
+            user=user,
+            revoked_at__isnull=True,
+        )
+        .order_by("id")
+    )
+
+    session_ids = [session.id for session in sessions]
+
+    if session_ids:
+        AuthSession.objects.filter(
+            id__in=session_ids
+        ).update(
+            revoked_at=now,
+            revoke_reason="password_reset",
+        )
+
+        RefreshToken.objects.filter(
+            session_id__in=session_ids,
+            revoked_at__isnull=True,
+        ).update(
+            revoked_at=now,
+        )
 
     if not raw_token or not isinstance(raw_token, str):
         raise InvalidPasswordResetToken(

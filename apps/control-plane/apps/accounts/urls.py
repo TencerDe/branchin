@@ -6,6 +6,10 @@ from apps.accounts.views.forgot_password import ForgotPasswordView
 from apps.accounts.views.reset_password import ResetPasswordView
 from apps.accounts.views.login import LoginView
 from apps.accounts.views.refresh import (CsrfCookieView,RefreshTokenView,)
+from apps.accounts.views.logout import LogoutView
+from apps.accounts.views.logout_all import LogoutAllView
+from apps.accounts.views.me import CurrentUserView
+
 
 urlpatterns = [
     path("register",
@@ -44,5 +48,17 @@ urlpatterns = [
     path("refresh", 
          RefreshTokenView.as_view(),
          name="refresh"
+    ),
+    path("logout",
+          LogoutView.as_view(), 
+          name="logout",
+    ),
+    path("logout-all", 
+         LogoutAllView.as_view(), 
+         name="logout-all",
+    ),
+    path("me", 
+         CurrentUserView.as_view(),
+        name="me"
     ),
 ]
