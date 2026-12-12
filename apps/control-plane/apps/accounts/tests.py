@@ -1158,5 +1158,4 @@ class CurrentUserAPITests(TestCase):
 
         self.assertEqual(response.status_code, 401)
 
-
         

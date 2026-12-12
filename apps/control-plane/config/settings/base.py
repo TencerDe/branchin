@@ -44,6 +44,7 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
     'apps.accounts.apps.AccountsConfig',
     'apps.core.apps.CoreConfig',
+    'apps.workspaces.apps.WorkspacesConfig',
 ]
 
 MIDDLEWARE = [
