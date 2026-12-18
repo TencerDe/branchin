@@ -1,5 +1,6 @@
 from apps.workspaces.models import Workspace, WorkspaceMember
 
+
 class WorkspacePolicy:
 
     @staticmethod
@@ -67,23 +68,40 @@ class WorkspacePolicy:
             workspace=workspace,
         )
 
-    @classmethod
-    def can_change_member_roles(cls, *, user, workspace):
-        return cls.can_delete(
-            user=user,
-            workspace=workspace,
+    @staticmethod
+    def _is_managed_member(workspace, target_membership):
+        return (
+            target_membership.workspace_id == workspace.pk
+            and target_membership.is_active
+            and target_membership.user_id != workspace.owner_id
+            and target_membership.role in (
+                WorkspaceMember.Role.ADMIN,
+                WorkspaceMember.Role.MEMBER,
+            )
         )
 
     @classmethod
-    def can_remove_member(cls, *, user, workspace, target_membership):
-        if not cls.can_manage_members(
-            user=user,
-            workspace=workspace,
+    def can_change_member_roles(cls, *, user, workspace, target_membership=None):
+        if target_membership is not None and not cls._is_managed_member(
+            workspace, target_membership
         ):
             return False
 
-        # Workspace owner cannot be removed through member management.
-        if target_membership.user_id == workspace.owner_id:
+        return cls.can_delete(user=user, workspace=workspace)
+
+    @classmethod
+    def can_remove_member(cls, *, user, workspace, target_membership):
+        if not cls._is_managed_member(workspace, target_membership):
             return False
 
-        return True
+        membership = cls.get_active_membership(user=user, workspace=workspace)
+        if membership is None:
+            return False
+
+        if membership.role == WorkspaceMember.Role.ADMIN:
+            return target_membership.role == WorkspaceMember.Role.MEMBER
+
+        return (
+            membership.role == WorkspaceMember.Role.OWNER
+            and workspace.owner_id == user.pk
+        )
